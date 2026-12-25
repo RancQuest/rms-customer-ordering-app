@@ -1,5 +1,6 @@
+import { useCallback, useEffect, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
@@ -9,6 +10,7 @@ import CancelRoundedIcon from '@mui/icons-material/CancelRounded';
 import { useRestaurant } from '@/context/RestaurantContext';
 import { getOrderReceipt } from '@/api/orders';
 import { OrderTotals } from '@/components/OrderTotals';
+import { playReadyChime, useLiveOrderStatus, type OrderStatusUpdate } from '@/lib/liveOrderStatus';
 import type { OrderReceipt, OrderStatus } from '@/types/order';
 
 const STEPS: { status: OrderStatus; label: string }[] = [
@@ -39,18 +41,62 @@ function headline(o: OrderReceipt): { title: string; text: string } {
   }
 }
 
-/** The customer's order after placing it: number, live status (checked every 15 seconds), items and totals. */
+const isFinished = (status: OrderStatus) => status >= 4;
+
+/**
+ * The customer's order after placing it: number, live status, items and totals. Status changes arrive over a live
+ * connection; the page also checks every 15 seconds while that is down (every minute while it is up, as a safety net).
+ */
 export function OrderStatusPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const { slug, restaurant, money } = useRestaurant();
+  const queryClient = useQueryClient();
+  const liveRef = useRef(false);
   const query = useQuery({
     queryKey: ['receipt', orderId],
     queryFn: () => getOrderReceipt(orderId!),
     enabled: !!orderId,
     retry: (n, err) => !(axios.isAxiosError(err) && err.response?.status === 404) && n < 2,
-    refetchInterval: (q) => (q.state.data && q.state.data.status >= 4 ? false : 15_000),
+    refetchInterval: (q) => (q.state.data && isFinished(q.state.data.status) ? false : liveRef.current ? 60_000 : 15_000),
   });
   const order = query.data;
+  const knownOrder = !!order && order.restaurantId === restaurant?.id;
+
+  const onUpdate = useCallback(
+    (u: OrderStatusUpdate) => {
+      queryClient.setQueryData<OrderReceipt>(['receipt', orderId], (old) =>
+        old && u.status !== old.status ? { ...old, status: u.status, cancelReason: u.cancelReason ?? old.cancelReason } : old,
+      );
+      // Reload the rest (e.g. updatedAt) in the background.
+      queryClient.invalidateQueries({ queryKey: ['receipt', orderId] });
+    },
+    [queryClient, orderId],
+  );
+  const live = useLiveOrderStatus(orderId, knownOrder && !isFinished(order.status), onUpdate);
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
+
+  // Tell the customer when the food is ready, even if they are looking at another tab.
+  const previousStatus = useRef<OrderStatus | undefined>(undefined);
+  const status = knownOrder ? order.status : undefined;
+  useEffect(() => {
+    if (status === undefined) return;
+    const before = previousStatus.current;
+    previousStatus.current = status;
+    if (before !== undefined && before < 3 && status === 3) {
+      playReadyChime();
+      navigator.vibrate?.([200, 100, 200]);
+    }
+  }, [status]);
+  useEffect(() => {
+    if (!knownOrder) return;
+    const original = document.title;
+    if (order.status === 3) document.title = `Ready! Order #${order.orderNumber}`;
+    return () => {
+      document.title = original;
+    };
+  }, [knownOrder, order?.status, order?.orderNumber]);
 
   if (query.isLoading) {
     return (
@@ -59,7 +105,7 @@ export function OrderStatusPage() {
       </div>
     );
   }
-  if (!order || order.restaurantId !== restaurant?.id) {
+  if (!knownOrder) {
     const notFound = !order || (axios.isAxiosError(query.error) && query.error.response?.status === 404);
     return (
       <div className="mx-auto max-w-md py-16 text-center">
@@ -113,7 +159,12 @@ export function OrderStatusPage() {
             })}
           </ol>
         )}
-        {order.status < 4 && <p className="m-0 mt-4 text-xs text-gray-400">This page updates on its own.</p>}
+        {order.status < 4 && (
+          <p className="m-0 mt-4 flex items-center justify-center gap-1.5 text-xs text-gray-400">
+            {live && <span className="inline-block h-2 w-2 rounded-full bg-green-500" aria-hidden />}
+            {live ? 'Live: this page updates as the restaurant works on your order.' : 'This page updates on its own.'}
+          </p>
+        )}
       </section>
 
       {order.orderType === 0 && order.status < 3 && (
