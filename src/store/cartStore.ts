@@ -43,6 +43,8 @@ interface CartState {
   updateQuantity: (lineId: string, quantity: number) => void;
   removeLine: (lineId: string) => void;
   clearCart: () => void;
+  /** Brings lines up to date with the live menu: current names and prices of the item and its chosen options. */
+  refreshLines: (updates: { lineId: string; name: string; basePrice: number; prices: Record<string, { name: string; priceDelta: number }> }[]) => void;
 }
 
 function nextLineId() {
@@ -80,6 +82,22 @@ export const useCartStore = create<CartState>()(
       removeLine: (lineId) => set({ lines: get().lines.filter((l) => l.id !== lineId) }),
 
       clearCart: () => set({ restaurantId: null, lines: [] }),
+
+      refreshLines: (updates) =>
+        set({
+          lines: get().lines.map((l) => {
+            const u = updates.find((x) => x.lineId === l.id);
+            if (!u) return l;
+            const fresh = <T extends { id: string; name: string; priceDelta: number }>(o: T): T =>
+              u.prices[o.id] ? { ...o, name: u.prices[o.id].name, priceDelta: u.prices[o.id].priceDelta } : o;
+            return {
+              ...l,
+              menuItem: { ...l.menuItem, name: u.name, basePrice: u.basePrice },
+              selectedVariants: l.selectedVariants.map(fresh),
+              selectedModifiers: l.selectedModifiers.map(fresh),
+            };
+          }),
+        }),
     }),
     { name: 'orderdelite.cart', version: 1 }
   )

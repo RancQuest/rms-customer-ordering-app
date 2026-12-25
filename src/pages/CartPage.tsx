@@ -1,39 +1,51 @@
-import { Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
-import {
-  Typography,
-  Button,
-  Box,
-  IconButton,
-  CircularProgress,
-  Alert,
-} from '@mui/material';
+import { Link, useNavigate } from 'react-router-dom';
+import axios from 'axios';
+import Alert from '@mui/material/Alert';
+import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+import Typography from '@mui/material/Typography';
 import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import ShoppingCartOutlinedIcon from '@mui/icons-material/ShoppingCartOutlined';
-import { lineTotal, useCartStore, useRestaurantCart } from '@/store/cartStore';
+import ShoppingBagOutlinedIcon from '@mui/icons-material/ShoppingBagOutlined';
+import { lineTotal, lineUnitPrice, useCartStore, useRestaurantCart } from '@/store/cartStore';
 import { useRestaurant } from '@/context/RestaurantContext';
+import { useCartCheck } from '@/lib/cartCheck';
 import { createOrder } from '@/api/orders';
 import type { CreateOrderDto } from '@/types/order';
 
+/** The server's reason, from a ProblemDetails or plain error body. */
+function errorMessage(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { detail?: string; message?: string; title?: string } | undefined;
+    if (err.response?.status === 503) return data?.detail ?? 'We couldn\u2019t check the menu right now. Please try again in a moment.';
+    return data?.detail ?? data?.message ?? `Something went wrong (${err.response?.status ?? 'network error'}). Please try again.`;
+  }
+  return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
+}
+
 export function CartPage() {
   const navigate = useNavigate();
-  const { slug, restaurant, restaurantId, money: formatPrice } = useRestaurant();
+  const { slug, restaurant, restaurantId, money } = useRestaurant();
   const base = `/${slug}`;
   const { lines, count, total } = useRestaurantCart(restaurantId);
   const { updateQuantity, removeLine, clearCart } = useCartStore();
-  const [checkingOut, setCheckingOut] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const check = useCartCheck(restaurantId, lines);
+  const [placing, setPlacing] = useState(false);
+  const [placeError, setPlaceError] = useState<string | null>(null);
 
-  const handleCheckout = async () => {
-    if (!restaurant?.id || !restaurant?.tenantId || !restaurantId) {
-      setCheckoutError('Restaurant information is missing.');
-      return;
-    }
-    setCheckoutError(null);
-    setCheckingOut(true);
+  const blockedLines = lines.filter((l) => check.checks[l.id]?.problem);
+  const priceChanges = lines.filter((l) => check.checks[l.id]?.oldUnitPrice !== undefined);
+  const canPlace = check.canOrder && !check.checking && !placing;
+
+  const placeOrder = async () => {
+    if (!restaurant) return;
+    setPlaceError(null);
+    setPlacing(true);
     try {
+      // Only the choices matter: the server prices every line from the live menu.
       const order: CreateOrderDto = {
         tenantId: restaurant.tenantId,
         restaurantId: restaurant.id,
@@ -42,55 +54,30 @@ export function CartPage() {
           menuItemName: line.menuItem.name,
           basePrice: line.menuItem.basePrice,
           quantity: line.quantity,
-          selectedVariants: line.selectedVariants.map((v) => ({
-            variantId: v.id,
-            variantName: v.name,
-            priceDelta: v.priceDelta,
-          })),
-          selectedModifiers: line.selectedModifiers.map((m) => ({
-            modifierId: m.id,
-            modifierName: m.name,
-            priceDelta: m.priceDelta,
-          })),
+          selectedVariants: line.selectedVariants.map((v) => ({ variantId: v.id, variantName: v.name, priceDelta: v.priceDelta })),
+          selectedModifiers: line.selectedModifiers.map((m) => ({ modifierId: m.id, modifierName: m.name, priceDelta: m.priceDelta })),
           specialInstructions: line.specialInstructions,
-          taxRate: 0,
         })),
       };
       const response = await createOrder({ order });
       clearCart();
       navigate(`${base}?orderPlaced=${response.id}`, { replace: true });
-    } catch (err: unknown) {
-      const message = err && typeof err === 'object' && 'response' in err
-        ? (err as { response?: { data?: { message?: string }; status?: number } }).response?.data?.message
-          ?? `Request failed (${(err as { response?: { status?: number } }).response?.status ?? 'error'})`
-        : err instanceof Error
-          ? err.message
-          : 'Checkout failed. Please try again.';
-      setCheckoutError(message);
+    } catch (err) {
+      setPlaceError(errorMessage(err));
+      check.recheck(); // show which lines changed
     } finally {
-      setCheckingOut(false);
+      setPlacing(false);
     }
   };
 
   if (count === 0) {
     return (
-      <div className="mx-auto max-w-lg px-4 py-16 text-center">
-        <ShoppingCartOutlinedIcon sx={{ fontSize: 64, color: '#d1d5db' }} />
-        <Typography variant="h6" color="text.secondary" className="mt-4">
-          Your cart is empty
-        </Typography>
-        <Button
-          component={Link}
-          to={base}
-          variant="contained"
-          className="mt-6 rounded-xl px-6 py-2"
-          sx={{
-            backgroundColor: '#ea580c',
-            fontWeight: 600,
-            '&:hover': { backgroundColor: '#c2410c' },
-          }}
-        >
-          Browse menu
+      <div className="flex flex-col items-center gap-3 py-20 text-center">
+        <ShoppingBagOutlinedIcon sx={{ fontSize: 56, color: '#fdba74' }} />
+        <h1 className="m-0 text-xl font-bold text-gray-800">Your order is empty</h1>
+        <p className="m-0 text-gray-600">Add something from the menu to get started.</p>
+        <Button component={Link} to={base} variant="contained" disableElevation sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700, mt: 1 }}>
+          Browse the menu
         </Button>
       </div>
     );
@@ -98,110 +85,123 @@ export function CartPage() {
 
   return (
     <div className="mx-auto max-w-2xl py-6">
-      <Typography variant="h5" fontWeight="bold" className="mb-6 text-gray-800">
-        Your order
-      </Typography>
-      {checkoutError && (
-        <Alert severity="error" onClose={() => setCheckoutError(null)} sx={{ mb: 2 }}>
-          {checkoutError}
+      <h1 className="m-0 mb-4 text-2xl font-bold text-gray-900">Your order</h1>
+
+      {check.problem && (
+        <Alert severity="error" sx={{ mb: 2, borderRadius: 3 }}>
+          {check.problem}
         </Alert>
       )}
-      <div className="space-y-4">
-        {lines.map((line) => (
-          <div
-            key={line.id}
-            className="flex items-center gap-4 rounded-2xl border border-orange-100 bg-white p-4 shadow-sm"
-          >
-            <div className="min-w-0 flex-1">
-              <Typography variant="subtitle1" fontWeight="600">
-                {line.menuItem.name}
-              </Typography>
-              {(line.selectedVariants.length > 0 || line.selectedModifiers.length > 0) && (
-                <Typography variant="caption" color="text.secondary">
-                  {[
-                    ...line.selectedVariants.map((v) => v.name),
-                    ...line.selectedModifiers.map((m) => m.name),
-                  ].join(', ')}
-                </Typography>
-              )}
-              {line.specialInstructions && (
-                <Typography variant="caption" color="text.secondary" component="div" sx={{ fontStyle: 'italic' }}>
-                  “{line.specialInstructions}”
-                </Typography>
-              )}
-              <Typography variant="body2" fontWeight="600" sx={{ color: '#ea580c', mt: 0.5 }}>
-                {formatPrice(lineTotal(line))}
-              </Typography>
-            </div>
-            <Box className="flex items-center gap-0 rounded-full border border-orange-200 bg-orange-50/50">
-              <IconButton
-                size="small"
-                onClick={() => updateQuantity(line.id, line.quantity - 1)}
-                aria-label="Decrease"
-                sx={{ color: '#ea580c' }}
-              >
-                <RemoveIcon fontSize="small" />
-              </IconButton>
-              <Typography variant="body2" className="min-w-[1.5rem] text-center font-medium">
-                {line.quantity}
-              </Typography>
-              <IconButton
-                size="small"
-                onClick={() => updateQuantity(line.id, line.quantity + 1)}
-                aria-label="Increase"
-                sx={{ color: '#ea580c' }}
-              >
-                <AddIcon fontSize="small" />
-              </IconButton>
-            </Box>
-            <IconButton
-              size="small"
-              onClick={() => removeLine(line.id)}
-              aria-label="Remove"
-              sx={{ color: '#6b7280' }}
+      {check.failed && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2, borderRadius: 3 }}
+          action={<Button color="inherit" size="small" onClick={() => check.recheck()}>Retry</Button>}
+        >
+          We couldn't check your order against the menu. Please try again.
+        </Alert>
+      )}
+      {blockedLines.length > 0 && (
+        <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>
+          {blockedLines.length === 1 ? 'One item needs' : `${blockedLines.length} items need`} your attention before you can order.
+        </Alert>
+      )}
+      {priceChanges.length > 0 && (
+        <Alert severity="info" onClose={check.dismissPriceNotes} sx={{ mb: 2, borderRadius: 3 }}>
+          {priceChanges.length === 1 ? 'A price has' : 'Some prices have'} changed since you added {priceChanges.length === 1 ? 'it' : 'them'}. Your order shows the current prices.
+        </Alert>
+      )}
+      {placeError && (
+        <Alert severity="error" onClose={() => setPlaceError(null)} sx={{ mb: 2, borderRadius: 3 }} role="alert">
+          {placeError}
+        </Alert>
+      )}
+
+      <div className="space-y-3">
+        {lines.map((line) => {
+          const lc = check.checks[line.id];
+          const options = [...line.selectedVariants.map((v) => v.name), ...line.selectedModifiers.map((m) => m.name)];
+          return (
+            <div
+              key={line.id}
+              className={`rounded-2xl border bg-white p-4 shadow-sm ${lc?.problem ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}
             >
-              <DeleteOutlineIcon fontSize="small" />
-            </IconButton>
-          </div>
-        ))}
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className={`font-semibold ${lc?.problem ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{line.menuItem.name}</div>
+                  {options.length > 0 && <div className="text-sm text-gray-600">{options.join(' · ')}</div>}
+                  {line.specialInstructions && <div className="text-sm italic text-gray-500">“{line.specialInstructions}”</div>}
+                  {lc?.problem ? (
+                    <Typography variant="body2" sx={{ color: '#92400e', fontWeight: 600, mt: 0.5 }}>
+                      {lc.problem}
+                    </Typography>
+                  ) : (
+                    <div className="mt-1 text-sm">
+                      <span className="font-semibold text-gray-900">{money(lineTotal(line))}</span>
+                      {line.quantity > 1 && <span className="ml-1 text-gray-500">({money(lineUnitPrice(line))} each)</span>}
+                      {lc?.oldUnitPrice !== undefined && (
+                        <span className="ml-2 text-xs text-blue-700">was {money(lc.oldUnitPrice)} each</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {lc?.problem ? (
+                  <Button size="small" color="warning" startIcon={<DeleteOutlineIcon />} onClick={() => removeLine(line.id)} sx={{ textTransform: 'none' }}>
+                    Remove
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    <div className="flex items-center rounded-full border border-gray-300">
+                      <IconButton size="small" aria-label={`Fewer ${line.menuItem.name}`} onClick={() => updateQuantity(line.id, line.quantity - 1)}>
+                        <RemoveIcon fontSize="small" />
+                      </IconButton>
+                      <span className="min-w-[1.75rem] text-center text-sm font-semibold">{line.quantity}</span>
+                      <IconButton
+                        size="small"
+                        aria-label={`More ${line.menuItem.name}`}
+                        disabled={line.quantity >= 99}
+                        onClick={() => updateQuantity(line.id, line.quantity + 1)}
+                      >
+                        <AddIcon fontSize="small" />
+                      </IconButton>
+                    </div>
+                    <IconButton size="small" aria-label={`Remove ${line.menuItem.name}`} onClick={() => removeLine(line.id)}>
+                      <DeleteOutlineIcon fontSize="small" />
+                    </IconButton>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
-      <Box className="mt-8 rounded-2xl border border-orange-100 bg-orange-50/30 p-4">
-        <Typography variant="h6" fontWeight="bold" className="mb-4">
-          Total: {formatPrice(total)}
-        </Typography>
-        <div className="flex flex-col gap-2">
-          <Button
-            component={Link}
-            to={base}
-            variant="outlined"
-            fullWidth
-            disabled={checkingOut}
-            sx={{
-              borderRadius: 2,
-              borderColor: '#ea580c',
-              color: '#ea580c',
-              '&:hover': { borderColor: '#c2410c', backgroundColor: 'rgba(234,88,12,0.04)' },
-            }}
-          >
-            Continue shopping
-          </Button>
+
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-4">
+        <div className="flex items-baseline justify-between">
+          <span className="text-gray-600">Subtotal</span>
+          <span className="text-lg font-bold text-gray-900">
+            {money(lines.filter((l) => !check.checks[l.id]?.problem).reduce((s, l) => s + lineTotal(l), 0))}
+          </span>
+        </div>
+        <p className="m-0 mt-1 text-xs text-gray-500">Taxes, if any, are added by the restaurant.</p>
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row-reverse">
           <Button
             variant="contained"
+            size="large"
+            disableElevation
             fullWidth
-            disabled={checkingOut}
-            onClick={handleCheckout}
-            startIcon={checkingOut ? <CircularProgress size={20} color="inherit" /> : null}
-            sx={{
-              borderRadius: 2,
-              backgroundColor: '#ea580c',
-              fontWeight: 600,
-              '&:hover': { backgroundColor: '#c2410c' },
-            }}
+            disabled={!canPlace}
+            onClick={placeOrder}
+            startIcon={placing || check.checking ? <CircularProgress size={18} color="inherit" /> : null}
+            sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
           >
-            {checkingOut ? 'Placing order…' : 'Checkout'}
+            {placing ? 'Placing order…' : check.checking ? 'Checking your order…' : `Place order · ${money(total)}`}
+          </Button>
+          <Button component={Link} to={base} variant="outlined" size="large" fullWidth sx={{ borderRadius: 999, textTransform: 'none' }}>
+            Add more items
           </Button>
         </div>
-      </Box>
+      </div>
     </div>
   );
 }
