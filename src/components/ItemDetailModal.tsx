@@ -38,10 +38,12 @@ interface Props {
   money: (amount: number) => string;
   onClose: () => void;
   onAdd: (payload: AddToCartPayload) => void;
+  /** Set when the item can't be ordered right now (its menu isn't being served); shown instead of Add. */
+  unavailableReason?: string;
 }
 
 /** Item details: choose options (following each group's rules), quantity and a note, then add to the order. */
-export function ItemDetailModal({ item, groups, money, onClose, onAdd }: Props) {
+export function ItemDetailModal({ item, groups, money, onClose, onAdd, unavailableReason }: Props) {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
   const [selection, setSelection] = useState<Selection>(() => initialSelection(groups));
@@ -64,6 +66,7 @@ export function ItemDetailModal({ item, groups, money, onClose, onAdd }: Props) 
   };
 
   const handleAdd = () => {
+    if (unavailableReason) return;
     if (problem) {
       setTriedAdd(true);
       return;
@@ -202,9 +205,10 @@ export function ItemDetailModal({ item, groups, money, onClose, onAdd }: Props) 
               fullWidth
               disableElevation
               onClick={handleAdd}
+              disabled={!!unavailableReason}
               sx={{ borderRadius: 999, fontWeight: 700, textTransform: 'none', opacity: problem ? 0.7 : 1 }}
             >
-              {problem && !triedAdd ? problem : `Add to order · ${money(total)}`}
+              {unavailableReason ?? (problem && !triedAdd ? problem : `Add to order · ${money(total)}`)}
             </Button>
           </div>
         </div>

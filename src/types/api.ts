@@ -9,6 +9,10 @@ export interface Restaurant {
   contactEmail: string;
   contactPhone?: string;
   address?: Address;
+  /** IANA time zone; menu hours are in this local time. */
+  timeZone?: string;
+  /** The zone's current offset from UTC, by the server's time-zone data. */
+  utcOffsetMinutes?: number | null;
 }
 
 export interface Address {
@@ -28,6 +32,16 @@ export interface Menu {
   description?: string;
   publishState: number;
   categoryLinks?: MenuCategoryMenu[];
+  /** When the menu is served; none means all the time. */
+  availabilityWindows?: AvailabilityWindow[];
+}
+
+/** Day 0 = Sunday; times "HH:mm". An end earlier than the start runs past midnight. */
+export interface AvailabilityWindow {
+  id: string;
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
 }
 
 export interface MenuCategoryMenu {

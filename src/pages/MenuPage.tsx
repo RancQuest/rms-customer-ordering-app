@@ -18,6 +18,7 @@ import { DietaryBadges } from '@/components/DietaryBadges';
 import { ItemDetailModal, type AddToCartPayload } from '@/components/ItemDetailModal';
 import { useCartStore, useRestaurantCart } from '@/store/cartStore';
 import { MENU_TYPE_LABELS, optionGroupsFor, priceRange, type OptionGroup } from '@/lib/menu';
+import { openState, summarizeHours, type OpenState } from '@/lib/hours';
 import type { MenuItem } from '@/types/api';
 
 interface Section {
@@ -31,7 +32,14 @@ const byOrderThenName = (a: { displayOrder: number; name: string }, b: { display
 
 /** The restaurant's published menus: one tab per menu, its categories as sections in menu order, and the item dialog. */
 export function MenuPage() {
-  const { slug, restaurantId, api, money } = useRestaurant();
+  const { slug, restaurant, restaurantId, api, money } = useRestaurant();
+  const timeZone = restaurant?.timeZone;
+  const utcOffsetMinutes = restaurant?.utcOffsetMinutes;
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -54,7 +62,25 @@ export function MenuPage() {
     () => [...(menusQ.data ?? [])].sort((a, b) => a.menuType - b.menuType || a.name.localeCompare(b.name)),
     [menusQ.data]
   );
-  const menu = menus.find((m) => m.id === params.get('menu')) ?? menus[0];
+  const states = useMemo(
+    () => new Map<string, OpenState>(menus.map((m) => [m.id, openState(m.availabilityWindows, { timeZone, utcOffsetMinutes }, now)])),
+    [menus, timeZone, utcOffsetMinutes, now]
+  );
+  // Without ?menu=, open on the first menu being served right now.
+  const menu =
+    menus.find((m) => m.id === params.get('menu')) ?? menus.find((m) => states.get(m.id)?.open) ?? menus[0];
+  const menuState = menu ? states.get(menu.id) : undefined;
+
+  // Items can be ordered while some menu being served shows their category (a category can be on several menus).
+  const orderableCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of menus)
+      if (states.get(m.id)?.open)
+        for (const l of m.categoryLinks ?? []) if (l.isEnabled) set.add(l.menuCategoryId);
+    return set;
+  }, [menus, states]);
+  const notServedReason = (item: MenuItem) =>
+    orderableCategories.has(item.menuCategoryId) ? undefined : `Not served right now${menuState && !menuState.open ? ` · ${menuState.label}` : ''}`;
 
   const groupsByItem = useMemo(() => {
     const map = new Map<string, OptionGroup[]>();
@@ -118,6 +144,10 @@ export function MenuPage() {
   };
 
   const quickAdd = (item: MenuItem) => {
+    if (notServedReason(item)) {
+      setParam('item', item.id);
+      return;
+    }
     if ((groupsByItem.get(item.id) ?? []).length > 0) setParam('item', item.id);
     else add({ menuItem: item, quantity: 1, selectedVariants: [], selectedModifiers: [] });
   };
@@ -184,6 +214,10 @@ export function MenuPage() {
                           : 'border-gray-200 bg-white text-gray-700 hover:border-orange-300'
                       }`}
                     >
+                      <span
+                        aria-hidden
+                        className={`mr-1.5 inline-block h-2 w-2 rounded-full align-middle ${states.get(m.id)?.open ? 'bg-green-500' : active ? 'bg-orange-200' : 'bg-gray-300'}`}
+                      />
                       {m.name}
                       <span className={`ml-1.5 text-xs font-normal ${active ? 'text-orange-100' : 'text-gray-400'}`}>
                         {MENU_TYPE_LABELS[m.menuType] ?? ''}
@@ -195,7 +229,18 @@ export function MenuPage() {
             ) : (
               <h2 className="m-0 text-2xl font-bold text-gray-900">{menu.name}</h2>
             )}
-            {menu.description && <p className="mb-0 mt-2 text-sm text-gray-600">{menu.description}</p>}
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span className={`font-semibold ${menuState?.open ? 'text-green-700' : 'text-gray-700'}`}>{menuState?.label}</span>
+              {summarizeHours(menu.availabilityWindows) && (
+                <span className="text-gray-500">Served {summarizeHours(menu.availabilityWindows)}</span>
+              )}
+            </div>
+            {menu.description && <p className="mb-0 mt-1 text-sm text-gray-600">{menu.description}</p>}
+            {menuState && !menuState.open && (
+              <Alert severity="info" sx={{ mt: 2, borderRadius: 3 }}>
+                {menu.name} isn’t being served right now. You can look through it; ordering opens when it does ({menuState.label.replace(/^Opens /, '')}).
+              </Alert>
+            )}
           </div>
 
           <CategoryBar sections={shown} search={search} onSearch={setSearch} />
@@ -232,6 +277,7 @@ export function MenuPage() {
                       money={money}
                       onOpen={() => setParam('item', item.id)}
                       onQuickAdd={() => quickAdd(item)}
+                      notServed={notServedReason(item)}
                     />
                   ))}
                 </div>
@@ -246,6 +292,7 @@ export function MenuPage() {
           key={openItem.id}
           item={openItem}
           groups={groupsByItem.get(openItem.id) ?? []}
+          unavailableReason={notServedReason(openItem)}
           money={money}
           onClose={closeItem}
           onAdd={(payload) => {
@@ -372,12 +419,15 @@ function ItemCard({
   money,
   onOpen,
   onQuickAdd,
+  notServed,
 }: {
   item: MenuItem;
   groups: OptionGroup[];
   money: (n: number) => string;
   onOpen: () => void;
   onQuickAdd: () => void;
+  /** Why it can't be ordered right now (its menu isn't being served). */
+  notServed?: string;
 }) {
   const { from, varies } = priceRange(item, groups);
   return (
@@ -402,11 +452,16 @@ function ItemCard({
         <div className="mt-2 text-sm font-semibold text-gray-900">
           {varies && <span className="mr-1 font-normal text-gray-500">From</span>}
           {money(from)}
-          {groups.length > 0 && <span className="ml-2 text-xs font-normal text-gray-400">Options available</span>}
+          {notServed ? (
+            <span className="ml-2 text-xs font-normal text-gray-500">Not served right now</span>
+          ) : (
+            groups.length > 0 && <span className="ml-2 text-xs font-normal text-gray-400">Options available</span>
+          )}
         </div>
       </div>
       <IconButton
-        aria-label={groups.length ? `Choose options for ${item.name}` : `Add ${item.name} to order`}
+        disabled={!!notServed}
+        aria-label={notServed ? `${item.name}: not served right now` : groups.length ? `Choose options for ${item.name}` : `Add ${item.name} to order`}
         onClick={(e) => {
           e.stopPropagation();
           onQuickAdd();
