@@ -4,7 +4,8 @@ export interface Restaurant {
   name: string;
   slug: string;
   brand?: string;
-  status: string;
+  /** RestaurantStatus enum from the API: 1 = Active. */
+  status: number | string;
   contactEmail: string;
   contactPhone?: string;
   address?: Address;

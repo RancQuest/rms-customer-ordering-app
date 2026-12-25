@@ -1,7 +1,8 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getRestaurantBySlug } from '@/api/restaurant';
 import { createApiClient } from '@/api/client';
+import { formatMoney } from '@/lib/menu';
 import type { Restaurant } from '@/types/api';
 
 interface RestaurantContextValue {
@@ -13,6 +14,8 @@ interface RestaurantContextValue {
   error: Error | null;
   refetch: () => void;
   api: ReturnType<typeof createApiClient>;
+  /** Formats a price in the restaurant's currency. */
+  money: (amount: number) => string;
 }
 
 const RestaurantContext = createContext<RestaurantContextValue | null>(null);
@@ -42,6 +45,9 @@ export function RestaurantProvider({
     [restaurant?.id]
   );
 
+  const country = restaurant?.address?.country;
+  const money = useCallback((amount: number) => formatMoney(amount, country), [country]);
+
   const value = useMemo<RestaurantContextValue>(
     () => ({
       slug,
@@ -52,8 +58,9 @@ export function RestaurantProvider({
       error: error ?? null,
       refetch,
       api,
+      money,
     }),
-    [slug, restaurant, isLoading, isError, error, refetch, api]
+    [slug, restaurant, isLoading, isError, error, refetch, api, money]
   );
 
   return (

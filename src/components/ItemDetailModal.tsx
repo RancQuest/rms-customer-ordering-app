@@ -1,357 +1,213 @@
-import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { getMenuItemById } from '@/api/menu';
-import { useRestaurant } from '@/context/RestaurantContext';
-import { useCartStore } from '@/store/cartStore';
-import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  IconButton,
-  Typography,
-  Button,
-  CircularProgress,
-  Radio,
-  RadioGroup,
-  FormControlLabel,
-  FormControl,
-  FormLabel,
-  Checkbox,
-  Box,
-  TextField,
-  Divider,
-} from '@mui/material';
-import CloseIcon from '@mui/icons-material/Close';
-import StarIcon from '@mui/icons-material/Star';
+import { useMemo, useState } from 'react';
+import Dialog from '@mui/material/Dialog';
+import IconButton from '@mui/material/IconButton';
+import Typography from '@mui/material/Typography';
+import Button from '@mui/material/Button';
+import TextField from '@mui/material/TextField';
+import Radio from '@mui/material/Radio';
+import Checkbox from '@mui/material/Checkbox';
+import useMediaQuery from '@mui/material/useMediaQuery';
+import { useTheme } from '@mui/material/styles';
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
+import { DietaryBadges } from './DietaryBadges';
+import {
+  groupRuleText,
+  initialSelection,
+  isSingleChoice,
+  selectedChoices,
+  selectionProblem,
+  unitPrice,
+  type OptionGroup,
+  type Selection,
+} from '@/lib/menu';
 import type { MenuItem, Modifier, Variant } from '@/types/api';
 
-function formatPrice(price: number) {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(price);
+export interface AddToCartPayload {
+  menuItem: MenuItem;
+  quantity: number;
+  selectedVariants: Variant[];
+  selectedModifiers: Modifier[];
+  specialInstructions?: string;
 }
 
-interface ItemDetailModalProps {
-  open: boolean;
-  itemId: string | null;
+interface Props {
+  item: MenuItem;
+  groups: OptionGroup[];
+  money: (amount: number) => string;
   onClose: () => void;
-  onAddedToCart?: () => void;
+  onAdd: (payload: AddToCartPayload) => void;
 }
 
-export function ItemDetailModal({
-  open,
-  itemId,
-  onClose,
-  onAddedToCart,
-}: ItemDetailModalProps) {
-  const { restaurantId, api } = useRestaurant();
-  const addItem = useCartStore((s) => s.addItem);
-
+/** Item details: choose options (following each group's rules), quantity and a note, then add to the order. */
+export function ItemDetailModal({ item, groups, money, onClose, onAdd }: Props) {
+  const theme = useTheme();
+  const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
+  const [selection, setSelection] = useState<Selection>(() => initialSelection(groups));
   const [quantity, setQuantity] = useState(1);
-  const [selectedVariants, setSelectedVariants] = useState<Variant[]>([]);
-  const [selectedModifiers, setSelectedModifiers] = useState<Modifier[]>([]);
-  const [specialInstructions, setSpecialInstructions] = useState('');
+  const [note, setNote] = useState('');
+  const [triedAdd, setTriedAdd] = useState(false);
 
-  const { data: item, isLoading } = useQuery({
-    queryKey: ['menu-item', itemId],
-    queryFn: async () => {
-      const { data } = await getMenuItemById(api, itemId!);
-      return data as MenuItem;
-    },
-    enabled: !!itemId && !!restaurantId && open,
-  });
+  const problem = selectionProblem(groups, selection);
+  const total = useMemo(() => unitPrice(item, groups, selection) * quantity, [item, groups, selection, quantity]);
 
-  const hasVariants = (item?.variants?.length ?? 0) > 0;
-  const hasModifiers = (item?.modifiers?.length ?? 0) > 0;
+  const toggle = (group: OptionGroup, choiceId: string) => {
+    setSelection((prev) => {
+      const current = prev[group.id] ?? [];
+      if (isSingleChoice(group)) return { ...prev, [group.id]: [choiceId] };
+      if (current.includes(choiceId)) return { ...prev, [group.id]: current.filter((id) => id !== choiceId) };
+      if (group.max === 1) return { ...prev, [group.id]: [choiceId] };
+      if (current.length >= group.max) return prev;
+      return { ...prev, [group.id]: [...current, choiceId] };
+    });
+  };
 
-  useEffect(() => {
-    if (!item) return;
-    setQuantity(1);
-    setSpecialInstructions('');
-    if (hasVariants && item.variants!.length > 0) {
-      setSelectedVariants([item.variants![0]]);
-    } else {
-      setSelectedVariants([]);
+  const handleAdd = () => {
+    if (problem) {
+      setTriedAdd(true);
+      return;
     }
-    if (hasModifiers) {
-      const defaults = (item.modifiers ?? []).filter((m) => m.isDefault);
-      setSelectedModifiers(defaults);
-    } else {
-      setSelectedModifiers([]);
-    }
-  }, [item?.id, hasVariants, hasModifiers]);
-
-  const handleAddToCart = () => {
-    if (!item || !restaurantId) return;
-    addItem(restaurantId, {
+    const variants = selectedChoices(groups, selection, 'variant');
+    const modifiers = selectedChoices(groups, selection, 'modifier');
+    onAdd({
       menuItem: item,
       quantity,
-      selectedModifiers,
-      selectedVariants,
-      specialInstructions: specialInstructions.trim() || undefined,
+      selectedVariants: item.variants.filter((v) => variants.some((c) => c.id === v.id)),
+      selectedModifiers: item.modifiers.filter((m) => modifiers.some((c) => c.id === m.id)),
+      specialInstructions: note.trim() || undefined,
     });
-    onAddedToCart?.();
-    onClose();
   };
-
-  const totalPrice =
-    (item?.basePrice ?? 0) * quantity +
-    selectedVariants.reduce((s, v) => s + v.priceDelta * quantity, 0) +
-    selectedModifiers.reduce((s, m) => s + m.priceDelta * quantity, 0);
-
-  const canAddToCart = !hasVariants || selectedVariants.length > 0;
-
-  const imageUrl =
-    'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&h=400&fit=crop&q=80';
-
-  const resetState = () => {
-    setQuantity(1);
-    setSelectedVariants([]);
-    setSelectedModifiers([]);
-    setSpecialInstructions('');
-  };
-
-  const dialogBody = isLoading ? (
-    <Box className="flex justify-center py-12">
-      <CircularProgress sx={{ color: '#f97316' }} />
-    </Box>
-  ) : !item ? (
-    <Box className="py-8 text-center text-gray-500">Item not found.</Box>
-  ) : (
-    <div className="flex flex-col">
-      <div className="aspect-[16/10] w-full shrink-0 overflow-hidden bg-gray-100">
-        <img
-          src={imageUrl}
-          alt={item.name}
-          className="h-full w-full object-cover"
-        />
-      </div>
-
-      <div className="flex flex-col p-4 pb-2">
-        <Typography variant="h6" fontWeight="bold" color="text.primary">
-          {item.name}
-        </Typography>
-        <div className="mt-1 flex items-center gap-0.5">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <StarIcon key={i} sx={{ fontSize: 18, color: '#f59e0b' }} />
-          ))}
-        </div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <Typography fontWeight="bold" sx={{ color: '#ea580c', fontSize: '1.125rem' }}>
-            {formatPrice(item.basePrice)}
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ textDecoration: 'line-through' }}>
-            {formatPrice(item.basePrice * 1.2)}
-          </Typography>
-        </div>
-
-        {item.description && (
-          <Box className="mt-4">
-            <Typography variant="subtitle2" fontWeight="600" color="text.secondary" sx={{ mb: 0.5 }}>
-              About
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {item.description}
-            </Typography>
-          </Box>
-        )}
-
-        {hasVariants && (
-          <Box className="mt-4 rounded-xl border border-orange-100 bg-orange-50/30 p-3">
-            <FormControl component="fieldset" fullWidth>
-              <FormLabel component="legend" sx={{ fontWeight: 600, color: 'text.primary', mb: 1 }}>
-                Size / Option
-              </FormLabel>
-              <RadioGroup
-                value={selectedVariants[0]?.id ?? ''}
-                onChange={(_, value) => {
-                  const v = (item.variants ?? []).find((x) => x.id === value);
-                  setSelectedVariants(v ? [v] : []);
-                }}
-              >
-                {(item.variants ?? []).map((v) => (
-                  <FormControlLabel
-                    key={v.id}
-                    value={v.id}
-                    control={<Radio sx={{ color: '#ea580c', '&.Mui-checked': { color: '#ea580c' } }} />}
-                    label={
-                      <span className="flex items-center justify-between gap-2">
-                        <span>{v.name}</span>
-                        {v.priceDelta !== 0 && (
-                          <span className="text-orange-600 font-medium">
-                            {v.priceDelta > 0 ? '+' : ''}{formatPrice(v.priceDelta)}
-                          </span>
-                        )}
-                      </span>
-                    }
-                  />
-                ))}
-              </RadioGroup>
-            </FormControl>
-          </Box>
-        )}
-
-        {hasModifiers && (
-          <Box className="mt-4 rounded-xl border border-orange-100 bg-orange-50/30 p-3">
-            <FormLabel component="legend" sx={{ fontWeight: 600, color: 'text.primary', mb: 1, display: 'block' }}>
-              Add-ons
-            </FormLabel>
-            <Box className="flex flex-col gap-0.5">
-              {(item.modifiers ?? []).map((m) => (
-                <FormControlLabel
-                  key={m.id}
-                  control={
-                    <Checkbox
-                      checked={selectedModifiers.some((x) => x.id === m.id)}
-                      onChange={(_, checked) => {
-                        setSelectedModifiers((prev) =>
-                          checked ? [...prev, m] : prev.filter((x) => x.id !== m.id)
-                        );
-                      }}
-                      sx={{ color: '#ea580c', '&.Mui-checked': { color: '#ea580c' } }}
-                    />
-                  }
-                  label={
-                    <span className="flex items-center justify-between gap-2">
-                      <span>{m.name}</span>
-                      {m.priceDelta !== 0 && (
-                        <span className="text-orange-600 text-sm font-medium">
-                          {m.priceDelta > 0 ? '+' : ''}{formatPrice(m.priceDelta)}
-                        </span>
-                      )}
-                    </span>
-                  }
-                />
-              ))}
-            </Box>
-          </Box>
-        )}
-
-        <Box className="mt-4">
-          <TextField
-            fullWidth
-            size="small"
-            label="Special instructions"
-            placeholder="e.g. No onions, extra sauce"
-            value={specialInstructions}
-            onChange={(e) => setSpecialInstructions(e.target.value)}
-            multiline
-            maxRows={2}
-            sx={{
-              '& .MuiOutlinedInput-root': {
-                borderRadius: 2,
-                backgroundColor: '#fafafa',
-              },
-            }}
-          />
-        </Box>
-      </div>
-
-      <Divider />
-
-      <div className="sticky bottom-0 flex flex-col gap-3 border-t border-orange-100 bg-white p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50/50 px-1">
-            <IconButton
-              size="small"
-              onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-              sx={{ color: '#ea580c' }}
-              aria-label="Decrease quantity"
-            >
-              <RemoveIcon fontSize="small" />
-            </IconButton>
-            <span className="min-w-[2rem] text-center text-sm font-semibold text-gray-800">
-              {quantity}
-            </span>
-            <IconButton
-              size="small"
-              onClick={() => setQuantity((q) => q + 1)}
-              sx={{ color: '#ea580c' }}
-              aria-label="Increase quantity"
-            >
-              <AddIcon fontSize="small" />
-            </IconButton>
-          </div>
-          <Typography variant="h6" fontWeight="bold" sx={{ color: '#ea580c' }}>
-            Total: {formatPrice(totalPrice)}
-          </Typography>
-        </div>
-
-        <Button
-          variant="contained"
-          size="large"
-          fullWidth
-          disabled={!canAddToCart}
-          onClick={handleAddToCart}
-          startIcon={<AddIcon />}
-          sx={{
-            borderRadius: 2,
-            backgroundColor: '#ea580c',
-            fontWeight: 600,
-            py: 1.5,
-            fontSize: '1rem',
-            '&:hover': { backgroundColor: '#c2410c' },
-            '&:disabled': { backgroundColor: '#fdba74', color: '#fff' },
-          }}
-        >
-          Add to cart
-        </Button>
-      </div>
-    </div>
-  );
 
   return (
-    <Dialog
-      open={open}
-      onClose={() => {
-        resetState();
-        onClose();
-      }}
-      maxWidth="sm"
-      fullWidth
-      PaperProps={{
-        sx: {
-          borderRadius: 3,
-          maxHeight: '90vh',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-        },
-      }}
-    >
-      <div className="flex flex-col flex-1 min-h-0">
-        <DialogTitle
-          component="div"
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            py: 1.5,
-            px: 2,
-            borderBottom: '1px solid',
-            borderColor: 'divider',
-            flexShrink: 0,
-          }}
-        >
-          <span className="font-semibold text-gray-800">Item details</span>
-          <IconButton
-            size="small"
-            onClick={() => {
-              resetState();
-              onClose();
-            }}
-            aria-label="Close"
-            sx={{ color: 'text.secondary' }}
-          >
-            <CloseIcon />
+    <Dialog open onClose={onClose} fullScreen={fullScreen} fullWidth maxWidth="sm" scroll="paper">
+      <div className="flex max-h-full flex-col">
+        <div className="flex items-start gap-3 border-b border-gray-100 px-5 pb-4 pt-5">
+          <div className="min-w-0 flex-1">
+            <Typography variant="h6" fontWeight={700} lineHeight={1.25}>
+              {item.name}
+            </Typography>
+            <Typography variant="subtitle1" fontWeight={600} sx={{ color: 'primary.main', mt: 0.25 }}>
+              {money(item.basePrice)}
+            </Typography>
+          </div>
+          <IconButton onClick={onClose} aria-label="Close" sx={{ mt: -0.5, mr: -1 }}>
+            <CloseRoundedIcon />
           </IconButton>
-        </DialogTitle>
-        <DialogContent sx={{ p: 0, overflow: 'auto', flex: '1 1 auto', display: 'flex', flexDirection: 'column' }}>
-          {dialogBody}
-        </DialogContent>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          {item.description && (
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              {item.description}
+            </Typography>
+          )}
+          <DietaryBadges info={item.dietaryInfo} size="medium" />
+
+          {groups.map((group) => {
+            const chosen = selection[group.id] ?? [];
+            const single = isSingleChoice(group);
+            const missing = triedAdd && chosen.length < group.min;
+            const full = !single && chosen.length >= group.max;
+            return (
+              <fieldset key={group.id} className="mt-5 border-0 p-0">
+                <div className="mb-1 flex items-baseline justify-between gap-2">
+                  <legend className="p-0">
+                    <Typography component="span" fontWeight={700}>
+                      {group.name}
+                    </Typography>
+                  </legend>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                      missing ? 'bg-red-100 text-red-700' : group.min > 0 ? 'bg-orange-50 text-orange-700' : 'bg-gray-100 text-gray-600'
+                    }`}
+                  >
+                    {groupRuleText(group)}
+                  </span>
+                </div>
+                <div className="divide-y divide-gray-100 rounded-xl border border-gray-200">
+                  {group.choices.map((choice) => {
+                    const checked = chosen.includes(choice.id);
+                    const disabled = !checked && full && group.max > 1;
+                    return (
+                      <label
+                        key={choice.id}
+                        className={`flex cursor-pointer items-center gap-2 px-2 py-1 ${disabled ? 'cursor-not-allowed opacity-50' : 'hover:bg-orange-50/40'}`}
+                      >
+                        {single ? (
+                          <Radio
+                            size="small"
+                            checked={checked}
+                            onChange={() => toggle(group, choice.id)}
+                            name={group.id}
+                          />
+                        ) : (
+                          <Checkbox
+                            size="small"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => toggle(group, choice.id)}
+                          />
+                        )}
+                        <span className="flex-1 text-sm">{choice.name}</span>
+                        {choice.priceDelta !== 0 && (
+                          <span className="pr-2 text-sm text-gray-600">
+                            {choice.priceDelta > 0 ? '+' : '−'}
+                            {money(Math.abs(choice.priceDelta))}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            );
+          })}
+
+          <TextField
+            label="Special instructions"
+            placeholder="Allergies, no onions, extra sauce…"
+            value={note}
+            onChange={(e) => setNote(e.target.value.slice(0, 200))}
+            fullWidth
+            multiline
+            minRows={2}
+            size="small"
+            sx={{ mt: 3 }}
+            helperText={note.length > 150 ? `${200 - note.length} characters left` : ' '}
+          />
+        </div>
+
+        <div className="border-t border-gray-100 px-5 py-3">
+          {triedAdd && problem && (
+            <Typography variant="body2" color="error" sx={{ mb: 1 }} role="alert">
+              {problem}
+            </Typography>
+          )}
+          <div className="flex items-center gap-3">
+            <div className="flex items-center rounded-full border border-gray-300">
+              <IconButton size="small" aria-label="Fewer" disabled={quantity <= 1} onClick={() => setQuantity((q) => q - 1)}>
+                <RemoveIcon fontSize="small" />
+              </IconButton>
+              <span className="min-w-[2rem] text-center font-semibold" aria-live="polite">
+                {quantity}
+              </span>
+              <IconButton size="small" aria-label="More" disabled={quantity >= 50} onClick={() => setQuantity((q) => q + 1)}>
+                <AddIcon fontSize="small" />
+              </IconButton>
+            </div>
+            <Button
+              variant="contained"
+              size="large"
+              fullWidth
+              disableElevation
+              onClick={handleAdd}
+              sx={{ borderRadius: 999, fontWeight: 700, textTransform: 'none', opacity: problem ? 0.7 : 1 }}
+            >
+              {problem && !triedAdd ? problem : `Add to order · ${money(total)}`}
+            </Button>
+          </div>
+        </div>
       </div>
     </Dialog>
   );

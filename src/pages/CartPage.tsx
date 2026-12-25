@@ -1,4 +1,4 @@
-import { useParams, Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import {
   Typography,
@@ -12,35 +12,17 @@ import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import ShoppingCartOutlinedIcon from '@mui/icons-material/ShoppingCartOutlined';
-import { useCartStore } from '@/store/cartStore';
+import { lineTotal, useCartStore, useRestaurantCart } from '@/store/cartStore';
 import { useRestaurant } from '@/context/RestaurantContext';
 import { createOrder } from '@/api/orders';
 import type { CreateOrderDto } from '@/types/order';
 
-function formatPrice(price: number) {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(price);
-}
-
-function lineTotal(line: {
-  menuItem: { basePrice: number };
-  quantity: number;
-  selectedModifiers: { priceDelta: number }[];
-  selectedVariants: { priceDelta: number }[];
-}) {
-  const base = line.menuItem.basePrice * line.quantity;
-  const mods = line.selectedModifiers.reduce((s, m) => s + m.priceDelta * line.quantity, 0);
-  const vars = line.selectedVariants.reduce((s, v) => s + v.priceDelta * line.quantity, 0);
-  return base + mods + vars;
-}
-
 export function CartPage() {
-  const { restaurantSlug } = useParams<{ restaurantSlug: string }>();
-  const base = `/${restaurantSlug}`;
-  const { restaurant, restaurantId } = useRestaurant();
-  const { lines, updateQuantity, removeLine, totalPrice, totalItems, clearCart } = useCartStore();
+  const navigate = useNavigate();
+  const { slug, restaurant, restaurantId, money: formatPrice } = useRestaurant();
+  const base = `/${slug}`;
+  const { lines, count, total } = useRestaurantCart(restaurantId);
+  const { updateQuantity, removeLine, clearCart } = useCartStore();
   const [checkingOut, setCheckingOut] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -76,7 +58,7 @@ export function CartPage() {
       };
       const response = await createOrder({ order });
       clearCart();
-      window.location.href = `${base}?orderPlaced=${response.id}`;
+      navigate(`${base}?orderPlaced=${response.id}`, { replace: true });
     } catch (err: unknown) {
       const message = err && typeof err === 'object' && 'response' in err
         ? (err as { response?: { data?: { message?: string }; status?: number } }).response?.data?.message
@@ -90,7 +72,7 @@ export function CartPage() {
     }
   };
 
-  if (totalItems() === 0) {
+  if (count === 0) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center">
         <ShoppingCartOutlinedIcon sx={{ fontSize: 64, color: '#d1d5db' }} />
@@ -115,7 +97,7 @@ export function CartPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6">
+    <div className="mx-auto max-w-2xl py-6">
       <Typography variant="h5" fontWeight="bold" className="mb-6 text-gray-800">
         Your order
       </Typography>
@@ -140,6 +122,11 @@ export function CartPage() {
                     ...line.selectedVariants.map((v) => v.name),
                     ...line.selectedModifiers.map((m) => m.name),
                   ].join(', ')}
+                </Typography>
+              )}
+              {line.specialInstructions && (
+                <Typography variant="caption" color="text.secondary" component="div" sx={{ fontStyle: 'italic' }}>
+                  “{line.specialInstructions}”
                 </Typography>
               )}
               <Typography variant="body2" fontWeight="600" sx={{ color: '#ea580c', mt: 0.5 }}>
@@ -180,7 +167,7 @@ export function CartPage() {
       </div>
       <Box className="mt-8 rounded-2xl border border-orange-100 bg-orange-50/30 p-4">
         <Typography variant="h6" fontWeight="bold" className="mb-4">
-          Total: {formatPrice(totalPrice())}
+          Total: {formatPrice(total)}
         </Typography>
         <div className="flex flex-col gap-2">
           <Button
