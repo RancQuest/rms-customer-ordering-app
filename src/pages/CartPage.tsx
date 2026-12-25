@@ -1,9 +1,6 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import axios from 'axios';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
-import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import Typography from '@mui/material/Typography';
 import AddIcon from '@mui/icons-material/Add';
@@ -13,62 +10,19 @@ import ShoppingBagOutlinedIcon from '@mui/icons-material/ShoppingBagOutlined';
 import { lineTotal, lineUnitPrice, useCartStore, useRestaurantCart } from '@/store/cartStore';
 import { useRestaurant } from '@/context/RestaurantContext';
 import { useCartCheck } from '@/lib/cartCheck';
-import { createOrder } from '@/api/orders';
-import type { CreateOrderDto } from '@/types/order';
-
-/** The server's reason, from a ProblemDetails or plain error body. */
-function errorMessage(err: unknown): string {
-  if (axios.isAxiosError(err)) {
-    const data = err.response?.data as { detail?: string; message?: string; title?: string } | undefined;
-    if (err.response?.status === 503) return data?.detail ?? 'We couldn\u2019t check the menu right now. Please try again in a moment.';
-    return data?.detail ?? data?.message ?? `Something went wrong (${err.response?.status ?? 'network error'}). Please try again.`;
-  }
-  return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-}
+import { OrderTotals } from '@/components/OrderTotals';
 
 export function CartPage() {
   const navigate = useNavigate();
-  const { slug, restaurant, restaurantId, money } = useRestaurant();
+  const { slug, restaurantId, money } = useRestaurant();
   const base = `/${slug}`;
-  const { lines, count, total } = useRestaurantCart(restaurantId);
-  const { updateQuantity, removeLine, clearCart } = useCartStore();
+  const { lines, count } = useRestaurantCart(restaurantId);
+  const { updateQuantity, removeLine } = useCartStore();
   const check = useCartCheck(restaurantId, lines);
-  const [placing, setPlacing] = useState(false);
-  const [placeError, setPlaceError] = useState<string | null>(null);
 
   const blockedLines = lines.filter((l) => check.checks[l.id]?.problem);
   const priceChanges = lines.filter((l) => check.checks[l.id]?.oldUnitPrice !== undefined);
-  const canPlace = check.canOrder && !check.checking && !placing;
-
-  const placeOrder = async () => {
-    if (!restaurant) return;
-    setPlaceError(null);
-    setPlacing(true);
-    try {
-      // Only the choices matter: the server prices every line from the live menu.
-      const order: CreateOrderDto = {
-        tenantId: restaurant.tenantId,
-        restaurantId: restaurant.id,
-        items: lines.map((line) => ({
-          menuItemId: line.menuItem.id,
-          menuItemName: line.menuItem.name,
-          basePrice: line.menuItem.basePrice,
-          quantity: line.quantity,
-          selectedVariants: line.selectedVariants.map((v) => ({ variantId: v.id, variantName: v.name, priceDelta: v.priceDelta })),
-          selectedModifiers: line.selectedModifiers.map((m) => ({ modifierId: m.id, modifierName: m.name, priceDelta: m.priceDelta })),
-          specialInstructions: line.specialInstructions,
-        })),
-      };
-      const response = await createOrder({ order });
-      clearCart();
-      navigate(`${base}?orderPlaced=${response.id}`, { replace: true });
-    } catch (err) {
-      setPlaceError(errorMessage(err));
-      check.recheck(); // show which lines changed
-    } finally {
-      setPlacing(false);
-    }
-  };
+  const canCheckout = check.canOrder && !check.checking;
 
   if (count === 0) {
     return (
@@ -87,35 +41,7 @@ export function CartPage() {
     <div className="mx-auto max-w-2xl py-6">
       <h1 className="m-0 mb-4 text-2xl font-bold text-gray-900">Your order</h1>
 
-      {check.problem && (
-        <Alert severity="error" sx={{ mb: 2, borderRadius: 3 }}>
-          {check.problem}
-        </Alert>
-      )}
-      {check.failed && (
-        <Alert
-          severity="warning"
-          sx={{ mb: 2, borderRadius: 3 }}
-          action={<Button color="inherit" size="small" onClick={() => check.recheck()}>Retry</Button>}
-        >
-          We couldn't check your order against the menu. Please try again.
-        </Alert>
-      )}
-      {blockedLines.length > 0 && (
-        <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>
-          {blockedLines.length === 1 ? 'One item needs' : `${blockedLines.length} items need`} your attention before you can order.
-        </Alert>
-      )}
-      {priceChanges.length > 0 && (
-        <Alert severity="info" onClose={check.dismissPriceNotes} sx={{ mb: 2, borderRadius: 3 }}>
-          {priceChanges.length === 1 ? 'A price has' : 'Some prices have'} changed since you added {priceChanges.length === 1 ? 'it' : 'them'}. Your order shows the current prices.
-        </Alert>
-      )}
-      {placeError && (
-        <Alert severity="error" onClose={() => setPlaceError(null)} sx={{ mb: 2, borderRadius: 3 }} role="alert">
-          {placeError}
-        </Alert>
-      )}
+      <CartNotices check={check} blocked={blockedLines.length} priceChanges={priceChanges.length} />
 
       <div className="space-y-3">
         {lines.map((line) => {
@@ -139,9 +65,7 @@ export function CartPage() {
                     <div className="mt-1 text-sm">
                       <span className="font-semibold text-gray-900">{money(lineTotal(line))}</span>
                       {line.quantity > 1 && <span className="ml-1 text-gray-500">({money(lineUnitPrice(line))} each)</span>}
-                      {lc?.oldUnitPrice !== undefined && (
-                        <span className="ml-2 text-xs text-blue-700">was {money(lc.oldUnitPrice)} each</span>
-                      )}
+                      {lc?.oldUnitPrice !== undefined && <span className="ml-2 text-xs text-blue-700">was {money(lc.oldUnitPrice)} each</span>}
                     </div>
                   )}
                 </div>
@@ -177,25 +101,22 @@ export function CartPage() {
       </div>
 
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-4">
-        <div className="flex items-baseline justify-between">
-          <span className="text-gray-600">Subtotal</span>
-          <span className="text-lg font-bold text-gray-900">
-            {money(lines.filter((l) => !check.checks[l.id]?.problem).reduce((s, l) => s + lineTotal(l), 0))}
-          </span>
-        </div>
-        <p className="m-0 mt-1 text-xs text-gray-500">Taxes, if any, are added by the restaurant.</p>
+        <OrderTotals
+          subtotal={lines.filter((l) => !check.checks[l.id]?.problem).reduce((s, l) => s + lineTotal(l), 0)}
+          taxes={check.quote?.taxes}
+          money={money}
+        />
         <div className="mt-4 flex flex-col gap-2 sm:flex-row-reverse">
           <Button
             variant="contained"
             size="large"
             disableElevation
             fullWidth
-            disabled={!canPlace}
-            onClick={placeOrder}
-            startIcon={placing || check.checking ? <CircularProgress size={18} color="inherit" /> : null}
+            disabled={!canCheckout}
+            onClick={() => navigate(`${base}/checkout`)}
             sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
           >
-            {placing ? 'Placing order…' : check.checking ? 'Checking your order…' : `Place order · ${money(total)}`}
+            {check.checking ? 'Checking your order…' : 'Go to checkout'}
           </Button>
           <Button component={Link} to={base} variant="outlined" size="large" fullWidth sx={{ borderRadius: 999, textTransform: 'none' }}>
             Add more items
@@ -203,5 +124,45 @@ export function CartPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Restaurant closed, check failed, lines needing attention, changed prices. Shared with the checkout page. */
+export function CartNotices({
+  check,
+  blocked,
+  priceChanges,
+}: {
+  check: ReturnType<typeof useCartCheck>;
+  blocked: number;
+  priceChanges: number;
+}) {
+  return (
+    <>
+      {check.problem && (
+        <Alert severity="error" sx={{ mb: 2, borderRadius: 3 }}>
+          {check.problem}
+        </Alert>
+      )}
+      {check.failed && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2, borderRadius: 3 }}
+          action={<Button color="inherit" size="small" onClick={() => check.recheck()}>Retry</Button>}
+        >
+          We couldn't check your order against the menu. Please try again.
+        </Alert>
+      )}
+      {blocked > 0 && (
+        <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>
+          {blocked === 1 ? 'One item needs' : `${blocked} items need`} your attention before you can order.
+        </Alert>
+      )}
+      {priceChanges > 0 && (
+        <Alert severity="info" onClose={check.dismissPriceNotes} sx={{ mb: 2, borderRadius: 3 }}>
+          {priceChanges === 1 ? 'A price has' : 'Some prices have'} changed since you added {priceChanges === 1 ? 'it' : 'them'}. Your order shows the current prices.
+        </Alert>
+      )}
+    </>
   );
 }

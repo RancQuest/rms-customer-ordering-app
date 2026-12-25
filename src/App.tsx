@@ -5,6 +5,8 @@ import RestaurantMenuIcon from '@mui/icons-material/RestaurantMenu';
 import { RestaurantLayout } from '@/pages/RestaurantLayout';
 import { MenuPage } from '@/pages/MenuPage';
 import { CartPage } from '@/pages/CartPage';
+import { CheckoutPage } from '@/pages/CheckoutPage';
+import { OrderStatusPage } from '@/pages/OrderStatusPage';
 
 function HomePage() {
   return (
@@ -59,6 +61,8 @@ export default function App() {
             <Route path="/:restaurantSlug" element={<RestaurantLayout />}>
               <Route index element={<MenuPage />} />
               <Route path="cart" element={<CartPage />} />
+              <Route path="checkout" element={<CheckoutPage />} />
+              <Route path="order/:orderId" element={<OrderStatusPage />} />
             </Route>
             <Route path="/:restaurantSlug/menu/:menuId" element={<LegacyRedirect />} />
             <Route path="/:restaurantSlug/menu/:menuId/category/:categoryId" element={<LegacyRedirect />} />

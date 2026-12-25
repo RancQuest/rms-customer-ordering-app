@@ -166,16 +166,8 @@ export function MenuPage() {
     document.getElementById(`cat-${category}`)?.scrollIntoView({ behavior: 'smooth' });
   }, [params, loading]);
 
-  const orderPlaced = params.get('orderPlaced');
-
   return (
     <div className="pt-4">
-      {orderPlaced && (
-        <Alert severity="success" onClose={() => setParam('orderPlaced', null)} sx={{ mb: 2, borderRadius: 3 }}>
-          Thanks! Your order has been placed.
-        </Alert>
-      )}
-
       {loading ? (
         <MenuSkeleton />
       ) : failed ? (
